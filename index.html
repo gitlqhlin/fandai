@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>反代批量替换</title>
+    <meta charset="UTF-8">
+    <style>
+        :root {
+            --bg-color: #ffffff;
+            --text-color: #333333;
+            --input-bg: #f5f5f5;
+            --border-color: #cccccc;
+            --button-bg: #007bff;
+        }
+
+        .night-mode {
+            --bg-color: #1a1a1a;
+            --text-color: #eaeaea;
+            --input-bg: #2d2d2d;
+            --border-color: #404040;
+            --button-bg: #4a90e2;
+        }
+
+        body {
+            font-family: Arial, sans-serif;
+            background: var(--bg-color);
+            color: var(--text-color);
+            transition: all 0.3s ease;
+            margin: 0;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+        }
+
+        textarea, input {
+            width: 100%;
+            padding: 10px;
+            margin: 8px 0;
+            border: 1px solid var(--border-color);
+            border-radius: 4px;
+            background: var(--input-bg);
+            color: var(--text-color);
+            resize: vertical;
+            box-sizing: border-box;
+        }
+
+        button {
+            background: var(--button-bg);
+            color: white;
+            padding: 0 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: opacity 0.3s;
+            height: 44px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-sizing: border-box;
+        }
+
+        button:hover {
+            opacity: 0.9;
+        }
+
+        #modeToggle {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 8px 15px;
+        }
+
+        .toolbar {
+            margin: 15px 0;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            align-items: stretch;
+        }
+
+        .copy-notification {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: #28a745;
+            color: white;
+            padding: 10px 20px;
+            border-radius: 5px;
+            font-size: 14px;
+            z-index: 1000;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+        }
+
+        .copy-notification.show {
+            opacity: 1;
+        }
+
+        .copy-notification.error {
+            background: #dc3545;
+        }
+
+        label {
+            font-weight: bold;
+            display: block;
+            margin-top: 15px;
+        }
+
+        #result {
+            min-height: 200px;
+        }
+
+        #csvFileInput {
+            display: none;
+        }
+
+        .toolbar button {
+            flex: 1;
+            min-width: 0;
+            width: 100%;
+        }
+
+        .csv-section {
+            background: var(--input-bg);
+            padding: 15px;
+            border-radius: 4px;
+            margin: 15px 0;
+        }
+
+        .csv-section .toolbar {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 10px;
+        }
+
+        .info-text {
+            font-size: 12px;
+            color: #666;
+            margin-top: 5px;
+        }
+
+        .night-mode .info-text {
+            color: #aaa;
+        }
+    </style>
+</head>
+<body>
+    <button id="modeToggle" onclick="toggleNightMode()">🌙 切换模式</button>
+    
+    <div class="container">
+        <h2>反代批量替换</h2>
+        
+        <div>
+            <label>vless：</label>
+            <textarea id="template"></textarea>
+        </div>
+        
+        <div>
+            <label>反代：</label>
+            <textarea id="ipList"></textarea>
+        </div>
+
+        <div class="csv-section">
+            <label>CSV导入：</label>
+            <input type="file" id="csvFileInput" accept=".csv" onchange="handleFileUpload(event)" style="display: none;">
+            <div class="toolbar">
+                <button onclick="document.getElementById('csvFileInput').click()">📁 选择CSV文件</button>
+                <button onclick="parseCsvFromFile()">解析CSV</button>
+                <button onclick="clearCsvData()">清除数据</button>
+            </div>
+        </div>
+        
+        <div class="toolbar">
+            <button onclick="generateSubs()">生成</button>
+        </div>
+        
+        <div>
+            <label>生成结果：</label>
+            <textarea id="result"></textarea>
+        </div>
+    </div>
+
+    <div id="copyNotification" class="copy-notification">
+        已自动复制到剪贴板！
+    </div>
+
+<script>
+// 夜间模式逻辑
+function initNightMode() {
+    const isNight = localStorage.getItem('nightMode') === 'true';
+    document.body.classList.toggle('night-mode', isNight);
+}
+function toggleNightMode() {
+    document.body.classList.toggle('night-mode');
+    localStorage.setItem('nightMode', document.body.classList.contains('night-mode'));
+}
+
+// 修复的IP解析器，支持空格、制表符和冒号分隔
+function parseIP(input) {
+    input = input.trim();
+    
+    // 优先处理制表符或多个空格分隔的格式：IP	端口 或 IP   端口
+    const tabSpaceMatch = input.match(/^([^\s\t]+)[\s\t]+(\d+)$/);
+    if (tabSpaceMatch) {
+        return { ip: tabSpaceMatch[1], port: tabSpaceMatch[2] };
+    }
+    
+    // 处理带方括号的情况 [IPv6]:port
+    const bracketMatch = input.match(/^\[([^\]]+)\](?::(\d+))?$/);
+    if (bracketMatch) {
+        return { ip: bracketMatch[1], port: bracketMatch[2] || null };
+    }
+
+    // 处理 IPv4:port 格式（需要确保只有一个冒号，避免误判IPv6）
+    const colonMatch = input.match(/^([^:]+):(\d+)$/);
+    if (colonMatch && !isIPv6(colonMatch[1])) {
+        return { ip: colonMatch[1], port: colonMatch[2] };
+    }
+
+    // 处理纯IPv6（可能带端口）
+    if (isIPv6(input)) {
+        return { ip: input, port: null };
+    }
+
+    // 默认返回整个输入作为IP
+    return { ip: input, port: null };
+}
+
+// 严格 IPv6 验证
+function isIPv6(ip) {
+    const plainIP = ip.replace(/^\[|\]$/g, '');
+    const pattern = /^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/;
+    return pattern.test(plainIP);
+}
+
+// 显示复制通知
+function showCopyNotification(success = true, message = '') {
+    const notification = document.getElementById('copyNotification');
+    notification.classList.remove('error');
+    
+    if (success) {
+        notification.textContent = message || '已自动复制到剪贴板！';
+        notification.style.background = '#28a745';
+    } else {
+        notification.textContent = message || '复制失败，请手动复制结果';
+        notification.classList.add('error');
+    }
+    
+    notification.classList.add('show');
+    setTimeout(() => {
+        notification.classList.remove('show');
+    }, 3000);
+}
+
+// 复制到剪贴板的函数
+async function copyToClipboard(text) {
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } else {
+            const textArea = document.createElement('textarea');
+            textArea.value = text;
+            textArea.style.position = 'fixed';
+            textArea.style.left = '-999999px';
+            textArea.style.top = '-999999px';
+            document.body.appendChild(textArea);
+            textArea.focus();
+            textArea.select();
+            const result = document.execCommand('copy');
+            document.body.removeChild(textArea);
+            return result;
+        }
+    } catch (err) {
+        console.error('复制失败:', err);
+        return false;
+    }
+}
+
+// 存储CSV文件内容
+let csvFileContent = '';
+
+// CSV文件上传处理
+function handleFileUpload(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        csvFileContent = e.target.result;
+        showCopyNotification(true, `文件 ${file.name} 已加载`);
+    };
+    reader.readAsText(file, 'UTF-8');
+}
+
+// 解析CSV文件
+function parseCsvFromFile() {
+    if (!csvFileContent) {
+        alert('请先选择CSV文件');
+        return;
+    }
+
+    try {
+        const lines = csvFileContent.split('\n').filter(line => line.trim());
+        const ipListArray = [];
+
+        // 跳过表头（如果第一行包含"IP地址"或"地址"等关键词）
+        const startIndex = lines[0].toLowerCase().includes('地址') || 
+                          lines[0].toLowerCase().includes('ip') ? 1 : 0;
+
+        for (let i = startIndex; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (!line) continue;
+
+            // 解析CSV行（处理可能的引号）
+            const columns = parseCSVLine(line);
+            
+            if (columns.length >= 6) {
+                const ip = columns[0].trim();
+                const port = columns[1].trim();
+                const city = columns[5].trim(); // 城市在第6列（索引5）
+                
+                if (ip && port) {
+                    // 格式：IP:端口 城市
+                    ipListArray.push(`${ip}:${port} ${city}`);
+                }
+            }
+        }
+
+        if (ipListArray.length > 0) {
+            document.getElementById('ipList').value = ipListArray.join('\n');
+            showCopyNotification(true, `成功解析 ${ipListArray.length} 条代理信息`);
+        } else {
+            showCopyNotification(false, 'CSV解析失败，未找到有效数据');
+        }
+    } catch (error) {
+        console.error('CSV解析错误:', error);
+        showCopyNotification(false, 'CSV解析出错：' + error.message);
+    }
+}
+
+// 解析CSV行（处理引号和逗号）
+function parseCSVLine(line) {
+    const result = [];
+    let current = '';
+    let inQuotes = false;
+    
+    for (let i = 0; i < line.length; i++) {
+        const char = line[i];
+        
+        if (char === '"') {
+            inQuotes = !inQuotes;
+        } else if (char === ',' && !inQuotes) {
+            result.push(current);
+            current = '';
+        } else {
+            current += char;
+        }
+    }
+    result.push(current);
+    
+    return result;
+}
+
+// 清除CSV数据
+function clearCsvData() {
+    csvFileContent = '';
+    document.getElementById('csvFileInput').value = '';
+    document.getElementById('ipList').value = '';
+    showCopyNotification(true, 'CSV数据已清除');
+}
+
+// 核心生成逻辑
+async function generateSubs() {
+    const template = document.getElementById('template').value.trim();
+    const rawList = document.getElementById('ipList').value.split('\n')
+        .map(line => line.trim())
+        .filter(line => line);
+
+    if (!template) {
+        alert('请输入vless');
+        return;
+    }
+
+    if (rawList.length === 0) {
+        alert('请输入IP地址列表或导入CSV文件');
+        return;
+    }
+
+    const results = rawList.map(raw => {
+        // 首先尝试解析完整的输入（可能包含名称）
+        let ipPortPart = raw;
+        let namePart = '';
+        
+        // 使用更智能的方式分离：先按空格/制表符分割
+        const parts = raw.split(/[\s\t]+/);
+        
+        if (parts.length >= 3) {
+            // 格式: IP 端口 名称 (或 IP:端口 名称)
+            // 检查第一部分是否已经包含端口
+            if (parts[0].includes(':')) {
+                ipPortPart = parts[0];
+                namePart = parts.slice(1).join(' ');
+            } else {
+                ipPortPart = `${parts[0]}:${parts[1]}`;
+                namePart = parts.slice(2).join(' ');
+            }
+        } else if (parts.length === 2) {
+            // 可能是: IP 端口, 或 IP:端口 名称
+            const firstPart = parts[0];
+            const secondPart = parts[1];
+            
+            if (firstPart.includes(':')) {
+                // 第一部分已经包含端口，如: 43.199.231.225:9009 Hong Kong
+                ipPortPart = firstPart;
+                namePart = secondPart;
+            } else if (/^\d+$/.test(secondPart)) {
+                // 第二部分是纯数字，说明是端口: 178.239.126.227 40570
+                ipPortPart = `${firstPart}:${secondPart}`;
+            } else {
+                // 第一部分没有端口，第二部分不是纯数字，说明是名称
+                ipPortPart = firstPart;
+                namePart = secondPart;
+            }
+        } else {
+            // 只有一部分，直接使用
+            ipPortPart = parts[0];
+        }
+
+        const { ip, port } = parseIP(ipPortPart);
+        let processedIp = ip;
+
+        // 自动包裹 IPv6
+        if (isIPv6(processedIp)) {
+            processedIp = processedIp.includes('[') ? processedIp : `[${processedIp}]`;
+        }
+
+        // 构建新的IP:端口组合
+        const newAddress = port ? `${processedIp}:${port}` : processedIp;
+
+        let result = template;
+
+        // 替换 @ 和 ? 之间的所有内容（IP:端口部分）
+        result = result.replace(/@([^?]+)\?/, `@${newAddress}?`);
+
+        // 替换名称部分（# 后的内容）- 只有在提供了名称时才替换
+        if (namePart) {
+            result = result.replace(/#.*$/, `#${namePart}`);
+        }
+
+        return result;
+    });
+
+    const resultText = results.join('\n');
+    document.getElementById('result').value = resultText;
+    document.getElementById('result').scrollIntoView({ behavior: 'smooth' });
+    
+    // 尝试自动复制到剪贴板
+    const copySuccess = await copyToClipboard(resultText);
+    if (copySuccess) {
+        showCopyNotification(true, `已生成 ${results.length} 个链接并复制到剪贴板！`);
+    } else {
+        showCopyNotification(false, '生成完成，但自动复制失败，请手动复制结果');
+    }
+}
+
+// 初始化
+initNightMode();
+
+// 添加回车键快捷生成
+document.addEventListener('keydown', function(e) {
+    if (e.ctrlKey && e.key === 'Enter') {
+        generateSubs();
+    }
+});
+</script>
+</body>
+</html>
